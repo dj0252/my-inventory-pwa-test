@@ -3,7 +3,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>大海撈針</title>
-<meta name="app-version" content="1.0.0-rc.54">
+<meta name="app-version" content="1.0.0-rc.55">
 <link rel="manifest" href="./manifest.webmanifest" crossorigin="use-credentials">
 <meta name="theme-color" content="#24533f">
 <style>
@@ -226,9 +226,11 @@ let entries = [];
 let editing = null;
 let readable = false;
 let photo = '';
+let photoLarge = '';
 let photoRevision = 0;
 let activePlace = '';
 let placePhoto = '';
+let placePhotoLarge = '';
 let placeRevision = 0;
 const placeFile = byId('place-file');
 byId('place-choose').onclick = () => placeFile.click();
@@ -239,16 +241,23 @@ const removePlacePhoto = byId('remove-place-photo');
 function normalizedPlaceKey(place) {
   return String(place || '').split(/\s*(?:>|→|＞)\s*/).map(part => part.trim().replace(/\s+/g, ' ')).filter(Boolean).join(' > ');
 }
-function photoForPlace(place) {
+function photoEntryForPlace(place) {
   const key = normalizedPlaceKey(place);
-  return entries.find(item => normalizedPlaceKey(item.place) === key && item.placePhoto)?.placePhoto ?? '';
+  return entries.find(item => normalizedPlaceKey(item.place) === key && item.placePhoto);
+}
+function photoForPlace(place) {
+  return photoEntryForPlace(place)?.placePhoto ?? '';
+}
+function showSavedPlacePhoto(place) {
+  const item = photoEntryForPlace(place);
+  showPlacePhoto(item?.placePhoto ?? '', undefined, item?.placePhotoLarge);
 }
 
 function syncPlacePhoto() {
   const place = fields.place.value.trim();
   if (place === activePlace) return;
   activePlace = place;
-  showPlacePhoto(photoForPlace(place));
+  showSavedPlacePhoto(place);
   if (placePhoto) placeStatus.textContent = '已帶入這個位置的照片。';
 }
 
@@ -259,9 +268,10 @@ function updateSaveVisibility() {
 
 form.addEventListener('input', updateSaveVisibility);
 
-function showPlacePhoto(value, selection = '已有收納位置照片') {
+function showPlacePhoto(value, selection = '已有收納位置照片', large = '') {
   placeRevision++;
   placePhoto = value;
+  placePhotoLarge = value ? large : '';
   updateSaveVisibility();
   placeFile.value = '';
   byId('place-selection').textContent = value ? selection : '尚未選取照片';
@@ -277,9 +287,10 @@ byId('photo-choose').onclick = () => photoFile.click();
 const preview = byId('photo-preview');
 const photoStatus = byId('photo-status');
 
-function showPhoto(value, selection = '已有物品照片') {
+function showPhoto(value, selection = '已有物品照片', large = '') {
   photoRevision++;
   photo = value;
+  photoLarge = value ? large : '';
   updateSaveVisibility();
   photoFile.value = '';
   byId('photo-selection').textContent = value ? selection : '尚未選取照片';
@@ -296,9 +307,9 @@ photoFile.onchange = async event => {
   const revision = ++photoRevision;
   photoStatus.textContent = '正在讀取照片…';
   try {
-    const thumbnail = await readThumbnail(file);
+    const {thumbnail, large} = await readPhoto(file);
     if (revision !== photoRevision) return;
-    showPhoto(thumbnail, '已選取一張照片');
+    showPhoto(thumbnail, '已選取一張照片', large);
   } catch {
     if (revision === photoRevision) {
       photoFile.value = '';
@@ -308,21 +319,31 @@ photoFile.onchange = async event => {
 };
 byId('remove-photo').onclick = () => showPhoto('');
 
-async function readThumbnail(file) {
+async function readPhoto(file) {
   const url = URL.createObjectURL(file);
   try {
     const image = new Image();
     image.src = url;
     await image.decode();
-    const scale = Math.min(1, 480 / Math.max(image.naturalWidth, image.naturalHeight));
+    const longest = Math.max(image.naturalWidth, image.naturalHeight);
     const canvas = document.createElement('canvas');
-    canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
-    canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
-    const context = canvas.getContext('2d');
-    context.fillStyle = '#fff';
-    context.fillRect(0, 0, canvas.width, canvas.height);
-    context.drawImage(image, 0, 0, canvas.width, canvas.height);
-    return canvas.toDataURL('image/jpeg', 0.68);
+
+    function encode(maxEdge, quality) {
+      const scale = Math.min(1, maxEdge / longest);
+      canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+      canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+      const context = canvas.getContext('2d');
+      context.fillStyle = '#fff';
+      context.fillRect(0, 0, canvas.width, canvas.height);
+      context.imageSmoothingQuality = 'high';
+      context.drawImage(image, 0, 0, canvas.width, canvas.height);
+      return canvas.toDataURL('image/jpeg', quality);
+    }
+
+    return {
+      thumbnail: encode(480, 0.68),
+      large: encode(1600, 0.86)
+    };
   } finally {
     URL.revokeObjectURL(url);
   }
@@ -529,8 +550,8 @@ placeFile.onchange = async event => {
   const revision = ++placeRevision;
   placeStatus.textContent = '正在讀取位置照片…';
   try {
-    const thumbnail = await readThumbnail(selected);
-    if (revision === placeRevision) showPlacePhoto(thumbnail, '已選取一張照片');
+    const {thumbnail, large} = await readPhoto(selected);
+    if (revision === placeRevision) showPlacePhoto(thumbnail, '已選取一張照片', large);
   } catch {
     if (revision === placeRevision) {
       placeFile.value = '';
@@ -541,6 +562,7 @@ placeFile.onchange = async event => {
 removePlacePhoto.onclick = () => showPlacePhoto('');
 
 let extraPhoto = '';
+let extraPhotoLarge = '';
 let extraRevision = 0;
 let extraLoading = false;
 const extraFile = byId('extra-file');
@@ -548,10 +570,11 @@ const extraPreview = byId('extra-preview');
 const extraStatus = byId('extra-status');
 const extraRemove = byId('extra-remove');
 
-function showExtraPhoto(value) {
+function showExtraPhoto(value, large = '') {
   extraRevision++;
   extraLoading = false;
   extraPhoto = value;
+  extraPhotoLarge = value ? large : '';
   extraFile.value = '';
   extraPreview.hidden = !value;
   extraRemove.hidden = !value;
@@ -570,8 +593,8 @@ extraFile.onchange = async event => {
   extraLoading = true;
   extraStatus.textContent = '正在讀取第二張照片…';
   try {
-    const thumbnail = await readThumbnail(file);
-    if (revision === extraRevision) showExtraPhoto(thumbnail);
+    const {thumbnail, large} = await readPhoto(file);
+    if (revision === extraRevision) showExtraPhoto(thumbnail, large);
   } catch {
     if (revision !== extraRevision) return;
     extraLoading = false;
@@ -591,6 +614,7 @@ function valid(data) {
     item.name.trim() && typeof item.place === 'string' && item.place.trim() &&
     typeof item.note === 'string' &&
     validPhoto(item.photo) && validPhoto(item.extraPhoto) && validPhoto(item.placePhoto) &&
+    validPhoto(item.photoLarge) && validPhoto(item.extraPhotoLarge) && validPhoto(item.placePhotoLarge) &&
     (item.usedUp === undefined || typeof item.usedUp === 'boolean')
   ) && new Set(data.map(item => item.id)).size === data.length;
 }
@@ -915,13 +939,14 @@ function render() {
       if (selectedSearchPlace === place) heading.classList.add('search-location-selected');
       heading.onclick = () => { selectedSearchPlace = place; page = 0; render(); document.querySelector('.search-items-heading')?.scrollIntoView({behavior:'smooth',block:'start'}); };
       heading.onkeydown = event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); heading.click(); } };
-      const photo = photoForPlace(place);
+      const location = photoEntryForPlace(place);
+      const photo = location?.placePhoto;
       if (photo) {
         const zoom = element('button', '', heading);
         zoom.type = 'button';
         zoom.className = 'search-location-photo-button';
         zoom.setAttribute('aria-label', '放大查看' + place + '的位置照片');
-        zoom.onclick = event => { event.stopPropagation(); openPhoto(photo, place + '的位置照片', '收納位置照片'); };
+        zoom.onclick = event => { event.stopPropagation(); openPhoto(location.placePhotoLarge || photo, place + '的位置照片', '收納位置照片'); };
         const thumbnail = element('img', '', zoom);
         thumbnail.src = photo;
         thumbnail.alt = place + '的位置照片';
@@ -942,13 +967,18 @@ function render() {
     const card = element('article', '', list);
     element('h3', item.name, card);
     element('p', item.place, card).className = 'place';
-    const photos = grouped
-      ? [[item.photo, '物品照片'], [item.extraPhoto, '第二張物品照片']]
-      : [[item.photo, '物品照片'], [item.extraPhoto, '第二張物品照片'], [photoForPlace(item.place), '收納位置照片']];
+    const photos = [
+      [item.photo, '物品照片', item.photoLarge],
+      [item.extraPhoto, '第二張物品照片', item.extraPhotoLarge]
+    ];
+    if (!grouped) {
+      const location = photoEntryForPlace(item.place);
+      photos.push([location?.placePhoto, '收納位置照片', location?.placePhotoLarge]);
+    }
     if (item.note || photos.some(([source]) => source)) {
       const gallery = element('div', '', card);
       gallery.className = 'gallery';
-      for (const [source, label] of photos) {
+      for (const [source, label, large] of photos) {
         if (!source) continue;
         const figure = element('figure', '', gallery);
         const title = item.name + '的' + label;
@@ -956,7 +986,7 @@ function render() {
         button.type = 'button';
         button.className = 'photo-zoom';
         button.setAttribute('aria-label', '放大查看' + title);
-        button.onclick = () => openPhoto(source, title, label);
+        button.onclick = () => openPhoto(large || source, title, label);
         const thumbnail = element('img', '', button);
         thumbnail.className = 'photo';
         thumbnail.alt = item.name + '的' + label;
@@ -984,10 +1014,10 @@ function render() {
       fields.place.value = item.place;
       syncPlacePicker();
       fields.note.value = item.note;
-      showPhoto(item.photo ?? '');
-      showExtraPhoto(item.extraPhoto ?? '');
+      showPhoto(item.photo ?? '', undefined, item.photoLarge);
+      showExtraPhoto(item.extraPhoto ?? '', item.extraPhotoLarge);
       activePlace = item.place;
-      showPlacePhoto(photoForPlace(item.place));
+      showSavedPlacePhoto(item.place);
       byId('form-title').textContent = '編輯物品';
       byId('cancel').hidden = false;
       status.textContent = '';
@@ -1056,7 +1086,7 @@ form.onsubmit = async event => {
     const existingPlacePhoto = photoForPlace(place);
     if (existingPlacePhoto) {
       activePlace = place;
-      showPlacePhoto(existingPlacePhoto);
+      showSavedPlacePhoto(place);
       placeStatus.textContent = '已帶入這個位置的照片。';
     } else {
       showEntryValidation(byId('place-choose'), '請先選擇收納位置照片。');
@@ -1068,14 +1098,18 @@ form.onsubmit = async event => {
   while (editing === null && entries.some(item => item.id === id)) id++;
   const item = {id, name, place, note: fields.note.value.trim()};
   if (photo) item.photo = photo;
+  if (photoLarge) item.photoLarge = photoLarge;
   if (extraPhoto) item.extraPhoto = extraPhoto;
+  if (extraPhotoLarge) item.extraPhotoLarge = extraPhotoLarge;
   if (placePhoto) item.placePhoto = placePhoto;
+  if (placePhotoLarge) item.placePhotoLarge = placePhotoLarge;
   const next = editing === null ? [item, ...entries] : entries.map(entry => entry.id === id ? item : entry);
   const linked = next.map(entry => {
-    if (entry.place !== place || (entry.placePhoto ?? '') === placePhoto) return entry;
-    const updated = {...entry};
-    if (placePhoto) updated.placePhoto = placePhoto;
-    else delete updated.placePhoto;
+    if (entry.place !== place ||
+        ((entry.placePhoto ?? '') === placePhoto && (entry.placePhotoLarge ?? '') === placePhotoLarge)) return entry;
+    const updated = {...entry, placePhoto};
+    if (placePhotoLarge) updated.placePhotoLarge = placePhotoLarge;
+    else delete updated.placePhotoLarge;
     return updated;
   });
   saveButton.disabled = true;
